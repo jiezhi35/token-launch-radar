@@ -25,6 +25,39 @@
 // The dashboard recomputes every row with the same arithmetic, so the page
 // and board.json visibly agree. Farm plans are derived from the protocol's
 // own record (category, chains, TVL, age), never from a hand-written list.
+//
+// Why the model is built this way.
+//
+// A launch has no price, so the board prices it the way a buyer would: by
+// what the market already pays for locked value in comparable protocols.
+// The snapshot itself supplies both sides of that comparison — the traded
+// names give the multiples, the pre-token names receive them — so the board
+// never leans on an outside price feed or a hand-picked comparable.
+//
+// A median, not a mean, sets each category's multiple, because one
+// spectacular ratio would otherwise drag the whole category with it. The
+// same caution caps every single traded ratio before it enters a median:
+// a lone 400x name is trimmed to the fence instead of moving the middle.
+//
+// Thin categories borrow strength from the whole market. Where only one or
+// two names trade in a category, the category's own median is blended with
+// the market-wide median, five observations' worth, so the result stays
+// close to what the wider market pays until the category earns its own
+// voice. A category with nothing trading at all simply takes the
+// market-wide figure.
+//
+// The weekly move is real signal but a noisy one, so it counts at half
+// strength and is fenced in: a crash beyond fifty percent and a rally
+// beyond a hundred are both read as the fence, not as the print. Age works
+// the other way — it rewards staying power, a protocol that has run for
+// years without launching is more likely to be a launch worth watching —
+// but the reward tops out at three years, and a protocol with no listing
+// date at all is treated as a year old, the middle of the road, neither a
+// newborn nor a veteran.
+//
+// The value never falls below a dollar, so every ranked row carries a
+// positive whole number, and ties break on the slug, so the same snapshot
+// bytes always print the same board in the same order.
 
 /** The snapshot's protocol entry: exactly the ten fields the sealed input carries. */
 export interface SnapshotProtocol {
@@ -245,11 +278,13 @@ export function isBoardEligible(p: SnapshotProtocol): boolean {
  * so one protocol's extreme ratio cannot set a whole category's median.
  */
 export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Calibration {
+  // Trim each traded ratio to the fence before it can enter any median.
   const clampRatio = (r: number): number => Math.min(model.winsor_high, Math.max(model.winsor_low, r));
   const traded = snapshot.protocols.filter(
     (p) => !isPreToken(p) && p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 0 && p.category !== 'CEX',
   );
   const all = traded.map((p) => clampRatio((p.mcap_usd as number) / p.tvl_usd)).sort((a, b) => a - b);
+  // The market-wide median is the fallback every thin category leans on.
   const global = medianOf(all) ?? 0.25;
   const byCategory = new Map<string, number[]>();
   for (const p of traded) {
@@ -266,6 +301,8 @@ export function calibrate(snapshot: Snapshot, model: ModelConstants = MODEL): Ca
     const ratios = (byCategory.get(category) ?? []).sort((a, b) => a - b);
     const med = medianOf(ratios);
     const n = ratios.length;
+    // Blend the category's own median with the market-wide one: with few
+    // traded names the market's figure does most of the talking.
     const shrunk = med === null ? global : (n * med + model.shrink_prior * global) / (n + model.shrink_prior);
     const ratio = round4(Math.min(model.ratio_cap, Math.max(model.ratio_floor, shrunk)));
     return { category, n, median: med === null ? null : round4(med), ratio };
@@ -291,10 +328,15 @@ export function impliedValue(
   const ratioN = calibration.categories.find((c) => c.category === (protocol.category ?? 'Other'))?.n ?? 0;
   const rawGrowth = finite(protocol.change_7d, 0);
   const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
+  // A hot week lifts the value, a cold week lowers it, but only by half
+  // the printed move — the week is signal, not the whole story.
   const growthMult = 1 + (growthPct / 100) * model.growth_weight;
   const ageForModel = age ?? model.unknown_age_days;
+  // Older is steadier: the multiplier climbs from the floor toward the
+  // ceiling as the protocol's age approaches three years, then stops.
   const maturityMult = model.maturity_floor + (Math.min(Math.max(ageForModel, 0), model.maturity_days) / model.maturity_days) * model.maturity_range;
   const base = protocol.tvl_usd * ratio;
+  // A dollar is the floor: no ranked row ever carries zero or less.
   const implied = Math.max(1, Math.round(base * growthMult * maturityMult));
   return { implied, ratio, ratioN, growthPct, growthMult, maturityMult, age };
 }
@@ -310,6 +352,7 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration, model: 
   }
   // The early radar: eligible pre-token protocols below the watchlist floor, by TVL.
   // Above the floor the watchlist is the authority, so nothing is added there.
+  // Below the floor the board finds its own launches; above it, only the house's list counts.
   const early = snapshot.protocols
     .filter((p) => !chosen.has(p.slug) && p.tvl_usd < snapshot.floor_usd && isBoardEligible(p))
     .sort((a, b) => b.tvl_usd - a.tvl_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
@@ -319,6 +362,7 @@ export function buildBoard(snapshot: Snapshot, calibration: Calibration, model: 
     const v = impliedValue(p, snapshot.as_of, calibration, model);
     return { p, ...v };
   });
+  // Strongest value first; the slug settles ties so the order is fixed.
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
   return scored.map((s, i) => ({
     rank: i + 1,
@@ -437,6 +481,8 @@ function secondAction(p: SnapshotProtocol, second: number, chain: string): strin
  * The plan is derived from the protocol's own record (category, chains, TVL,
  * age), never from a hand-written list of names.
  */
+// The seven steps in order: a clean wallet, the main position, a second
+// touch, weekly activity, the hold, the rewards check, and the log.
 export function farmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = chainOf(p);
   const gas = gasFor(chain);
@@ -586,6 +632,8 @@ export function parseSnapshot(text: string): Snapshot {
 }
 
 /** Why a board is not one the gate will take, or null: coverage, ranks, order, one shared implied value, and farm steps. */
+// The gate's own checklist, run here first: every watchlist slug present,
+// ranks 1..n in order, no shared value across the board, steps in range.
 export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
   const slugs = new Set(board.map((r) => r.slug));
   const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
