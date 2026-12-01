@@ -57,6 +57,20 @@ Node 22 or later, standard library only, no network at runtime. The program
 is fully deterministic: the same snapshot bytes always write the same output
 bytes.
 
+## Model notes
+
+Read the board top to bottom: the number beside a name is the market's
+own yardstick applied to that protocol — what its locked value would be
+worth if the market paid it the way it pays similar protocols that
+already trade. A high number means a large protocol the market would
+price richly; it is not a promise that a token launches, or at what
+price. Three things move a row: the category's multiple, the week's
+momentum, and how long the protocol has run. The multiple is the
+snapshot's own median, the momentum is damped and fenced, and age
+rewards staying power up to three years. Every row is recomputed on
+the page with the same arithmetic, so what you see is what the file
+holds.
+
 ## License
 
 MIT — see `LICENSE`.
